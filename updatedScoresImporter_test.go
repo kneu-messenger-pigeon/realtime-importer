@@ -6,6 +6,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"realtime-importer/mocks"
+	"regexp"
+	"runtime"
+	"strconv"
+	"testing"
+	"time"
+
 	"github.com/DATA-DOG/go-sqlmock"
 	dekanatEvents "github.com/kneu-messenger-pigeon/dekanat-events"
 	"github.com/kneu-messenger-pigeon/events"
@@ -14,12 +21,6 @@ import (
 	"github.com/segmentio/kafka-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
-	"realtime-importer/mocks"
-	"regexp"
-	"runtime"
-	"strconv"
-	"testing"
-	"time"
 )
 
 var scoreSelectExpectedColumns = []string{
@@ -497,6 +498,24 @@ func TestGetLastRegDate(t *testing.T) {
 
 		assert.True(t, actualLastRegDate.After(mixExpectedLastRegDate))
 		assert.Contains(t, out.String(), "Failed to get score Last Rag Date from file "+expectedError.Error())
+	})
+
+	t.Run("Get last reg date - too old datetime", func(t *testing.T) {
+		out.Reset()
+
+		fileStorageMock := fileStorageMocks.NewInterface(t)
+		fileStorageMock.On("Get").Once().Return(timeToBytes(time.Now().Add(-time.Hour*7)), nil)
+
+		updatedLessonsImporter := &UpdatedScoresImporter{
+			out:     &out,
+			storage: fileStorageMock,
+		}
+
+		mixExpectedLastRegDate := time.Now().Add(-time.Hour * 6)
+		actualLastRegDate := updatedLessonsImporter.getLastRegDate()
+
+		assert.True(t, actualLastRegDate.After(mixExpectedLastRegDate))
+		assert.Contains(t, out.String(), "Last Reg Date is too old, set to 6 hours ago")
 	})
 }
 

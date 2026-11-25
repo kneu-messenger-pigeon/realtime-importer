@@ -56,6 +56,8 @@ github.com/klauspost/compress v1.17.10 h1:oXAz+Vh0PMUvJczoi+flxpnBEPxoER1IaAnU/N
 github.com/klauspost/compress v1.17.10/go.mod h1:pMDklpSncoRMuLFrf1W9Ss9KT+0rH90U12bZKk7uwG0=
 github.com/kneu-messenger-pigeon/dekanat-events v0.1.10 h1:GMuL+pWW5MVH+Zl7cY+NrZlqZqpZcCGXiMjS7FgjeHw=
 github.com/kneu-messenger-pigeon/dekanat-events v0.1.10/go.mod h1:KC0hflA3057dtpg2Mtpbhma9Z3n8Y43vwyygZODzO/Y=
+github.com/kneu-messenger-pigeon/dekanat-events v0.1.12 h1:xcOu/nASZt0j9qVsai1PWCW7T3KZnyCf5YH1zDYVJvo=
+github.com/kneu-messenger-pigeon/dekanat-events v0.1.12/go.mod h1:tFz6dulkOCk98zxVznWkaqw62YZbbLzgLF5o1JokKaM=
 github.com/kneu-messenger-pigeon/events v0.1.41 h1:Yzzp7oyVArzKzzI93HmLX+k3lUn8E3dKUk9uNF3le+8=
 github.com/kneu-messenger-pigeon/events v0.1.41/go.mod h1:Q6X8B9gKZpKbby9gisLumvGT1xCWBM7bAFnviYi6MBQ=
 github.com/kneu-messenger-pigeon/fileStorage v1.1.6 h1:m2NuIDV67R7n4hBVQqMHwCpQRjl1/0jeo4ZMvu2llAE=

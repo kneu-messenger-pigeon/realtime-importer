@@ -5,13 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
+	"sync"
+	"time"
+
 	dekanatEvents "github.com/kneu-messenger-pigeon/dekanat-events"
 	"github.com/kneu-messenger-pigeon/events"
 	"github.com/kneu-messenger-pigeon/fileStorage"
 	"github.com/segmentio/kafka-go"
-	"io"
-	"sync"
-	"time"
 )
 
 const StorageTimeFormat = time.RFC3339
@@ -202,6 +203,11 @@ func (importer *UpdatedScoresImporter) getLastRegDate() time.Time {
 		if importer.lastRegDate.IsZero() {
 			// set non zero for prevent repeat error
 			importer.lastRegDate = time.Now().Add(-time.Minute)
+		}
+
+		if time.Now().Add(-time.Hour * 6).After(importer.lastRegDate) {
+			fmt.Fprintf(importer.out, "[%s] Last Reg Date is too old, set to 6 hours ago \n", t())
+			importer.lastRegDate = time.Now().Add(-time.Hour * 6)
 		}
 	}
 
