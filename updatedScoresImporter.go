@@ -152,7 +152,9 @@ func (importer *UpdatedScoresImporter) pullUpdatedScores() error {
 			continue
 		}
 		event.Year = importer.currentYear.GetYear()
-		nextLastRegDate = event.UpdatedAt
+		if event.UpdatedAt.After(nextLastRegDate) {
+			nextLastRegDate = event.UpdatedAt
+		}
 		message.Value, _ = json.Marshal(event)
 		messages = append(messages, message)
 		lessonUpdatedMap[event.LessonId] = event.UpdatedAt
