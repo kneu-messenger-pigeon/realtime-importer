@@ -34,8 +34,7 @@ type CreatedLessonsImporter struct {
 	writer                events.WriterInterface
 	storage               fileStorage.Interface
 	currentYear           CurrentYearWatcherInterface
-	eventQueue            []dekanatEvents.LessonCreateEvent
-	eventQueueMutex       sync.Mutex
+	eventQueue            syncQueue[dekanatEvents.LessonCreateEvent]
 	confirmed             chan dekanatEvents.LessonCreateEvent
 	confirmedOnce         sync.Once
 	lessonMaxId           uint
@@ -50,14 +49,16 @@ func (importer *CreatedLessonsImporter) Execute(context context.Context) {
 
 	requiredPoll := true
 	for {
-		if requiredPoll || len(importer.eventQueue) != 0 || importer.editScoresMaxLessonId.Get() > importer.getLessonMaxId() {
+		// one snapshot per poll: events added while it runs stay queued for the next poll
+		queue := importer.eventQueue.snapshot()
+		if requiredPoll || len(queue) != 0 || importer.editScoresMaxLessonId.Get() > importer.getLessonMaxId() {
 			requiredPoll = false
 
 			err = importer.pullCreatedLessons()
 			if err != nil {
 				fmt.Fprintf(importer.out, "[%s] Failed to fetch created lessons: %s \n", t(), err)
 			}
-			importer.determineConfirmedEvents()
+			importer.determineConfirmedEvents(queue)
 		}
 
 		select {
@@ -74,9 +75,7 @@ func (importer *CreatedLessonsImporter) Execute(context context.Context) {
 
 func (importer *CreatedLessonsImporter) AddEvent(event dekanatEvents.LessonCreateEvent) {
 	if !importer.putIntoConfirmedIfSatisfy(&event) {
-		importer.eventQueueMutex.Lock()
-		importer.eventQueue = append(importer.eventQueue, event)
-		importer.eventQueueMutex.Unlock()
+		importer.eventQueue.add(event)
 
 		fmt.Fprintf(
 			importer.out, "[%s] receive %T - discipline: %d; added to processing queue \n",
@@ -99,15 +98,14 @@ func (importer *CreatedLessonsImporter) confirmedChan() chan dekanatEvents.Lesso
 	return importer.confirmed
 }
 
-func (importer *CreatedLessonsImporter) determineConfirmedEvents() {
-	length := len(importer.eventQueue)
-	for i := 0; i < length; i++ {
-		importer.putIntoConfirmedIfSatisfy(&importer.eventQueue[i])
+// determineConfirmedEvents confirms the satisfied events of the polled snapshot and removes the snapshot
+// from the queue. Events added after the snapshot was taken stay queued for the next poll.
+func (importer *CreatedLessonsImporter) determineConfirmedEvents(queue []dekanatEvents.LessonCreateEvent) {
+	for i := range queue {
+		importer.putIntoConfirmedIfSatisfy(&queue[i])
 	}
 
-	importer.eventQueueMutex.Lock()
-	importer.eventQueue = importer.eventQueue[length:len(importer.eventQueue)]
-	importer.eventQueueMutex.Unlock()
+	importer.eventQueue.removeHead(len(queue))
 }
 
 func (importer *CreatedLessonsImporter) putIntoConfirmedIfSatisfy(event *dekanatEvents.LessonCreateEvent) bool {

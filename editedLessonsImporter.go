@@ -24,27 +24,28 @@ type EditedLessonsImporterInterface interface {
 }
 
 type EditedLessonsImporter struct {
-	out             io.Writer
-	db              *sql.DB
-	cache           *fastcache.Cache
-	writer          events.WriterInterface
-	currentYear     CurrentYearGetterInterface
-	eventQueue      []dekanatEvents.LessonEditEvent
-	eventQueueMutex sync.Mutex
-	confirmed       chan dekanatEvents.LessonEditEvent
-	confirmedOnce   sync.Once
+	out           io.Writer
+	db            *sql.DB
+	cache         *fastcache.Cache
+	writer        events.WriterInterface
+	currentYear   CurrentYearGetterInterface
+	eventQueue    syncQueue[dekanatEvents.LessonEditEvent]
+	confirmed     chan dekanatEvents.LessonEditEvent
+	confirmedOnce sync.Once
 }
 
 func (importer *EditedLessonsImporter) Execute(context context.Context) {
 	var err error
 	nextTick := time.Tick(defaultPollInterval)
 	for {
-		if len(importer.eventQueue) != 0 {
-			err = importer.pullEditedLessons()
+		// one snapshot per poll: events added while it runs stay queued for the next poll
+		queue := importer.eventQueue.snapshot()
+		if len(queue) != 0 {
+			err = importer.pullEditedLessons(queue)
 			if err != nil {
 				fmt.Fprintf(importer.out, "[%s] Failed to fetch edited lessons: %s \n", t(), err)
 			}
-			importer.determineConfirmedEvents()
+			importer.determineConfirmedEvents(queue)
 		}
 
 		select {
@@ -58,9 +59,7 @@ func (importer *EditedLessonsImporter) Execute(context context.Context) {
 
 func (importer *EditedLessonsImporter) AddEvent(event dekanatEvents.LessonEditEvent) {
 	if !importer.putIntoConfirmedIfSatisfy(&event) {
-		importer.eventQueueMutex.Lock()
-		importer.eventQueue = append(importer.eventQueue, event)
-		importer.eventQueueMutex.Unlock()
+		importer.eventQueue.add(event)
 
 		fmt.Fprintf(
 			importer.out, "[%s] receive dekanatEvents.LessonEditEvent - discipline: %d; lesson: %d; added to processing queue \n",
@@ -83,15 +82,14 @@ func (importer *EditedLessonsImporter) confirmedChan() chan dekanatEvents.Lesson
 	return importer.confirmed
 }
 
-func (importer *EditedLessonsImporter) determineConfirmedEvents() {
-	length := len(importer.eventQueue)
-	for i := 0; i < length; i++ {
-		importer.putIntoConfirmedIfSatisfy(&importer.eventQueue[i])
+// determineConfirmedEvents confirms the satisfied events of the polled snapshot and removes the snapshot
+// from the queue. Events added after the snapshot was taken stay queued for the next poll.
+func (importer *EditedLessonsImporter) determineConfirmedEvents(queue []dekanatEvents.LessonEditEvent) {
+	for i := range queue {
+		importer.putIntoConfirmedIfSatisfy(&queue[i])
 	}
 
-	importer.eventQueueMutex.Lock()
-	importer.eventQueue = importer.eventQueue[length:len(importer.eventQueue)]
-	importer.eventQueueMutex.Unlock()
+	importer.eventQueue.removeHead(len(queue))
 }
 
 func (importer *EditedLessonsImporter) putIntoConfirmedIfSatisfy(event *dekanatEvents.LessonEditEvent) bool {
@@ -111,11 +109,11 @@ func (importer *EditedLessonsImporter) putIntoConfirmedIfSatisfy(event *dekanatE
 	return false
 }
 
-func (importer *EditedLessonsImporter) pullEditedLessons() error {
-	regularGroupLessonIds := make([]any, 0, len(importer.eventQueue))
-	customGroupLessonIds := make([]any, 0, len(importer.eventQueue)/4)
+func (importer *EditedLessonsImporter) pullEditedLessons(queue []dekanatEvents.LessonEditEvent) error {
+	regularGroupLessonIds := make([]any, 0, len(queue))
+	customGroupLessonIds := make([]any, 0, len(queue)/4)
 
-	for _, event := range importer.eventQueue {
+	for _, event := range queue {
 		if event.IsCustomGroup() {
 			customGroupLessonIds = append(customGroupLessonIds, event.GetLessonId())
 		} else {

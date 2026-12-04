@@ -26,18 +26,17 @@ type UpdatedScoresImporterInterface interface {
 }
 
 type UpdatedScoresImporter struct {
-	out             io.Writer
-	db              *sql.DB
-	cache           *timeCache
-	writer          events.WriterInterface
-	storage         fileStorage.Interface
-	currentYear     CurrentYearGetterInterface
-	eventQueue      []dekanatEvents.ScoreEditEvent
-	eventQueueMutex sync.Mutex
-	confirmed       chan dekanatEvents.ScoreEditEvent
-	confirmedOnce   sync.Once
-	lastRegDate     time.Time
-	maxLessonId     MaxLessonIdSetterInterface
+	out           io.Writer
+	db            *sql.DB
+	cache         *timeCache
+	writer        events.WriterInterface
+	storage       fileStorage.Interface
+	currentYear   CurrentYearGetterInterface
+	eventQueue    syncQueue[dekanatEvents.ScoreEditEvent]
+	confirmed     chan dekanatEvents.ScoreEditEvent
+	confirmedOnce sync.Once
+	lastRegDate   time.Time
+	maxLessonId   MaxLessonIdSetterInterface
 }
 
 func (importer *UpdatedScoresImporter) Execute(context context.Context) {
@@ -47,13 +46,15 @@ func (importer *UpdatedScoresImporter) Execute(context context.Context) {
 
 	requiredPoll := true
 	for {
-		if requiredPoll || len(importer.eventQueue) != 0 {
+		// one snapshot per poll: events added while it runs stay queued for the next poll
+		queue := importer.eventQueue.snapshot()
+		if requiredPoll || len(queue) != 0 {
 			requiredPoll = false
 			err = importer.pullUpdatedScores()
 			if err != nil {
 				fmt.Fprintf(importer.out, "[%s] Failed to fetch updated scores: %s \n", t(), err)
 			}
-			importer.determineConfirmedEvents()
+			importer.determineConfirmedEvents(queue)
 		}
 
 		select {
@@ -70,9 +71,7 @@ func (importer *UpdatedScoresImporter) Execute(context context.Context) {
 
 func (importer *UpdatedScoresImporter) AddEvent(event dekanatEvents.ScoreEditEvent) {
 	if !importer.putIntoConfirmedIfSatisfy(&event) {
-		importer.eventQueueMutex.Lock()
-		importer.eventQueue = append(importer.eventQueue, event)
-		importer.eventQueueMutex.Unlock()
+		importer.eventQueue.add(event)
 
 		if !event.IsCustomGroup() {
 			importer.maxLessonId.Set(event.GetLessonId())
@@ -94,17 +93,16 @@ func (importer *UpdatedScoresImporter) confirmedChan() chan dekanatEvents.ScoreE
 	return importer.confirmed
 }
 
-func (importer *UpdatedScoresImporter) determineConfirmedEvents() {
-	length := len(importer.eventQueue)
-	for i := 0; i < length; i++ {
-		if !importer.putIntoConfirmedIfSatisfy(&importer.eventQueue[i]) {
-			importer.putIntoConfirmedIfHasNoChanges(&importer.eventQueue[i])
+// determineConfirmedEvents confirms the satisfied events of the polled snapshot and removes the snapshot
+// from the queue. Events added after the snapshot was taken stay queued for the next poll.
+func (importer *UpdatedScoresImporter) determineConfirmedEvents(queue []dekanatEvents.ScoreEditEvent) {
+	for i := range queue {
+		if !importer.putIntoConfirmedIfSatisfy(&queue[i]) {
+			importer.putIntoConfirmedIfHasNoChanges(&queue[i])
 		}
 	}
 
-	importer.eventQueueMutex.Lock()
-	importer.eventQueue = importer.eventQueue[length:len(importer.eventQueue)]
-	importer.eventQueueMutex.Unlock()
+	importer.eventQueue.removeHead(len(queue))
 }
 
 func (importer *UpdatedScoresImporter) putIntoConfirmedIfSatisfy(event *dekanatEvents.ScoreEditEvent) bool {
