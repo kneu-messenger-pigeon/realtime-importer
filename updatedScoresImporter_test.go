@@ -8,7 +8,6 @@ import (
 	"errors"
 	"realtime-importer/mocks"
 	"regexp"
-	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -36,13 +35,8 @@ func timeToBytes(t time.Time) []byte {
 }
 
 func TestExecuteImportUpdatedScores(t *testing.T) {
-	var out bytes.Buffer
-	var ctx context.Context
-	var cancel context.CancelFunc
+	var out syncBuffer
 	var expectedEvent events.ScoreEvent
-
-	defaultPollInterval = time.Millisecond * 100
-	defaultForcePollInterval = time.Millisecond * 150
 
 	var matchContext = mock.MatchedBy(func(ctx context.Context) bool { return true })
 
@@ -74,6 +68,7 @@ func TestExecuteImportUpdatedScores(t *testing.T) {
 	}
 
 	testScoreUpdated := func(t *testing.T, lessonId int, customGroupLessonId int) {
+		out.Reset()
 		expectedEvent = events.ScoreEvent{
 			Id:           501,
 			LessonId:     uint(lessonId),
@@ -162,9 +157,6 @@ func TestExecuteImportUpdatedScores(t *testing.T) {
 			maxLessonId: maxLessonIdSetter,
 		}
 
-		var confirmed dekanatEvents.ScoreEditEvent
-
-		ctx, cancel = context.WithTimeout(context.Background(), time.Second)
 		updatedLessonsImporter.AddEvent(updatedScoreEvent)
 
 		if customGroupLessonId == 0 {
@@ -173,17 +165,15 @@ func TestExecuteImportUpdatedScores(t *testing.T) {
 			maxLessonIdSetter.AssertNotCalled(t, "Set", expectedEvent.LessonId)
 		}
 
-		go updatedLessonsImporter.Execute(ctx)
-		runtime.Gosched()
-		select {
-		case confirmed = <-updatedLessonsImporter.GetConfirmed():
-			time.Sleep(defaultForcePollInterval)
-			cancel()
-			runtime.Gosched()
-		case <-ctx.Done():
-		}
+		confirmed := runExecute(updatedLessonsImporter.Execute, updatedLessonsImporter.GetConfirmed(), func() {
+			// the first poll confirms the event; keep running until the forced poll after defaultForcePollInterval
+			assert.True(
+				t, out.waitFor("Check new scores changes after", 2, nil),
+				"Expect forced poll after defaultForcePollInterval",
+			)
+		})
 
-		assert.Equalf(t, updatedScoreEvent, confirmed, "Expect that event will be confirmed")
+		assert.Equalf(t, []dekanatEvents.ScoreEditEvent{updatedScoreEvent}, confirmed, "Expect that event will be confirmed")
 		assert.NoError(t, dbMock.ExpectationsWereMet())
 
 		writerMock.AssertExpectations(t)
@@ -255,22 +245,12 @@ func TestExecuteImportUpdatedScores(t *testing.T) {
 			updatedLessonsImporter.AddEvent(updateScoreEvent)
 			maxLessonIdSetter.AssertCalled(t, "Set", expectedEvent.LessonId)
 
-			var confirmed dekanatEvents.ScoreEditEvent
-
-			ctx, cancel = context.WithTimeout(context.Background(), time.Millisecond*300)
-			go updatedLessonsImporter.Execute(ctx)
-			runtime.Gosched()
-
-			select {
-			case confirmed = <-updatedLessonsImporter.GetConfirmed():
-				cancel()
-			case <-ctx.Done():
-			}
+			confirmed := executeOnce(updatedLessonsImporter.Execute, updatedLessonsImporter.GetConfirmed())
 
 			if hasChanges {
-				assert.Empty(t, confirmed.LessonId, "Expect that event will not be confirmed - changes not found in DB")
+				assert.Empty(t, confirmed, "Expect that event will not be confirmed - changes not found in DB")
 			} else {
-				assert.Equalf(t, updateScoreEvent, confirmed, "Expect that event will be confirmed - no changes in DB os nothing to found and confirm")
+				assert.Equalf(t, []dekanatEvents.ScoreEditEvent{updateScoreEvent}, confirmed, "Expect that event will be confirmed - no changes in DB os nothing to found and confirm")
 			}
 
 			err := dbMock.ExpectationsWereMet()
@@ -368,20 +348,9 @@ func TestExecuteImportUpdatedScores(t *testing.T) {
 		}
 
 		updatedLessonsImporter.AddEvent(updateScoreEvent)
+		confirmed := executeOnce(updatedLessonsImporter.Execute, updatedLessonsImporter.GetConfirmed())
 
-		var confirmed dekanatEvents.ScoreEditEvent
-
-		ctx, cancel = context.WithTimeout(context.Background(), time.Millisecond*50)
-		go updatedLessonsImporter.Execute(ctx)
-		runtime.Gosched()
-
-		select {
-		case confirmed = <-updatedLessonsImporter.GetConfirmed():
-			cancel()
-		case <-ctx.Done():
-		}
-
-		assert.Empty(t, confirmed.LessonId, "Expect that event will not be confirmed")
+		assert.Empty(t, confirmed, "Expect that event will not be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -395,8 +364,6 @@ func TestExecuteImportUpdatedScores(t *testing.T) {
 
 func TestImportUpdatedScoresLesson(t *testing.T) {
 	var out bytes.Buffer
-	var ctx context.Context
-	var cancel context.CancelFunc
 
 	t.Run("Transaction Begin error", func(t *testing.T) {
 
@@ -448,25 +415,9 @@ func TestImportUpdatedScoresLesson(t *testing.T) {
 		}
 
 		updatedLessonsImporter.AddEvent(updateScoreEvent)
+		confirmed := executeOnce(updatedLessonsImporter.Execute, updatedLessonsImporter.GetConfirmed())
 
-		var confirmed dekanatEvents.ScoreEditEvent
-
-		ctx, cancel = context.WithTimeout(context.Background(), time.Millisecond*200)
-		go func() {
-			confirmed = <-updatedLessonsImporter.GetConfirmed()
-			cancel()
-		}()
-
-		go updatedLessonsImporter.Execute(ctx)
-		runtime.Gosched()
-
-		select {
-		case confirmed = <-updatedLessonsImporter.GetConfirmed():
-			cancel()
-		case <-ctx.Done():
-		}
-
-		assert.Empty(t, confirmed.LessonId, "Expect that event will not be confirmed")
+		assert.Empty(t, confirmed, "Expect that event will not be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)

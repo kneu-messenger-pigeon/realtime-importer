@@ -37,14 +37,13 @@ type CreatedLessonsImporter struct {
 	eventQueue            []dekanatEvents.LessonCreateEvent
 	eventQueueMutex       sync.Mutex
 	confirmed             chan dekanatEvents.LessonCreateEvent
+	confirmedOnce         sync.Once
 	lessonMaxId           uint
 	lessonMaxIdChan       chan uint
 	editScoresMaxLessonId MaxLessonIdGetterInterface
 }
 
 func (importer *CreatedLessonsImporter) Execute(context context.Context) {
-	importer.initConfirmed()
-
 	var err error
 	nextTick := time.Tick(defaultPollInterval)
 	nextRequiredTick := time.Tick(defaultForcePollInterval)
@@ -63,7 +62,7 @@ func (importer *CreatedLessonsImporter) Execute(context context.Context) {
 
 		select {
 		case <-context.Done():
-			close(importer.confirmed)
+			close(importer.confirmedChan())
 			return
 
 		case <-nextRequiredTick:
@@ -87,14 +86,17 @@ func (importer *CreatedLessonsImporter) AddEvent(event dekanatEvents.LessonCreat
 }
 
 func (importer *CreatedLessonsImporter) GetConfirmed() <-chan dekanatEvents.LessonCreateEvent {
-	importer.initConfirmed()
-	return importer.confirmed
+	return importer.confirmedChan()
 }
 
-func (importer *CreatedLessonsImporter) initConfirmed() {
-	if importer.confirmed == nil {
+// confirmedChan returns the channel for confirmed events and creates it on first use.
+// Execute runs in its own goroutine, while GetConfirmed and AddEvent are called from other ones,
+// so the channel is created exactly once under sync.Once: every caller gets the same, non-nil channel.
+func (importer *CreatedLessonsImporter) confirmedChan() chan dekanatEvents.LessonCreateEvent {
+	importer.confirmedOnce.Do(func() {
 		importer.confirmed = make(chan dekanatEvents.LessonCreateEvent)
-	}
+	})
+	return importer.confirmed
 }
 
 func (importer *CreatedLessonsImporter) determineConfirmedEvents() {
@@ -114,7 +116,7 @@ func (importer *CreatedLessonsImporter) putIntoConfirmedIfSatisfy(event *dekanat
 			importer.out, "[%s] %T confirmed, discipline: %d \n",
 			t(), event, event.GetDisciplineId(),
 		)
-		importer.confirmed <- *event
+		importer.confirmedChan() <- *event
 		return true
 	}
 	return false

@@ -32,13 +32,10 @@ type EditedLessonsImporter struct {
 	eventQueue      []dekanatEvents.LessonEditEvent
 	eventQueueMutex sync.Mutex
 	confirmed       chan dekanatEvents.LessonEditEvent
+	confirmedOnce   sync.Once
 }
 
 func (importer *EditedLessonsImporter) Execute(context context.Context) {
-	if importer.confirmed == nil {
-		importer.confirmed = make(chan dekanatEvents.LessonEditEvent)
-	}
-
 	var err error
 	nextTick := time.Tick(defaultPollInterval)
 	for {
@@ -73,6 +70,16 @@ func (importer *EditedLessonsImporter) AddEvent(event dekanatEvents.LessonEditEv
 }
 
 func (importer *EditedLessonsImporter) GetConfirmed() <-chan dekanatEvents.LessonEditEvent {
+	return importer.confirmedChan()
+}
+
+// confirmedChan returns the channel for confirmed events and creates it on first use.
+// Execute runs in its own goroutine, while GetConfirmed and AddEvent are called from other ones,
+// so the channel is created exactly once under sync.Once: every caller gets the same, non-nil channel.
+func (importer *EditedLessonsImporter) confirmedChan() chan dekanatEvents.LessonEditEvent {
+	importer.confirmedOnce.Do(func() {
+		importer.confirmed = make(chan dekanatEvents.LessonEditEvent)
+	})
 	return importer.confirmed
 }
 
@@ -98,7 +105,7 @@ func (importer *EditedLessonsImporter) putIntoConfirmedIfSatisfy(event *dekanatE
 			importer.out, "[%s] %T confirmed: %d \n",
 			t(), event, event.GetLessonId(),
 		)
-		importer.confirmed <- *event
+		importer.confirmedChan() <- *event
 		return true
 	}
 	return false

@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/mock"
 	"math/rand"
 	"regexp"
-	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -29,8 +28,6 @@ func TestExecuteImportEditedLesson(t *testing.T) {
 	var matchContext = mock.MatchedBy(func(ctx context.Context) bool { return true })
 
 	disciplineId := 215
-
-	defaultPollInterval = time.Millisecond * 100
 
 	expectLessonEventMessage := func(expected events.LessonEvent) func(kafka.Message) bool {
 		var actualEvent events.LessonEvent
@@ -118,22 +115,10 @@ func TestExecuteImportEditedLesson(t *testing.T) {
 			currentYear: NewMockCurrentYearGetter(t, expectedEvent.Year),
 		}
 
-		var confirmed dekanatEvents.LessonEditEvent
 		editedLessonsImporter.AddEvent(lessonEditedEvent)
+		confirmed := executeOnce(editedLessonsImporter.Execute, editedLessonsImporter.GetConfirmed())
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*100)
-		go editedLessonsImporter.Execute(ctx)
-		runtime.Gosched()
-
-		select {
-		case confirmed = <-editedLessonsImporter.GetConfirmed():
-			time.Sleep(defaultPollInterval)
-		case <-ctx.Done():
-		}
-		cancel()
-		runtime.Gosched()
-
-		assert.Equalf(t, lessonEditedEvent, confirmed, "Expect that event will be confirmed")
+		assert.Equalf(t, []dekanatEvents.LessonEditEvent{lessonEditedEvent}, confirmed, "Expect that event will be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -205,21 +190,10 @@ func TestExecuteImportEditedLesson(t *testing.T) {
 			currentYear: NewMockCurrentYearGetter(t, expectedEvent.Year),
 		}
 
-		var confirmed dekanatEvents.LessonEditEvent
-
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*200)
 		editedLessonsImporter.AddEvent(lessonEditedEvent)
-		go editedLessonsImporter.Execute(ctx)
-		runtime.Gosched()
+		confirmed := executeOnce(editedLessonsImporter.Execute, editedLessonsImporter.GetConfirmed())
 
-		select {
-		case confirmed = <-editedLessonsImporter.GetConfirmed():
-		case <-ctx.Done():
-		}
-		cancel()
-		runtime.Gosched()
-
-		assert.Equalf(t, lessonEditedEvent, confirmed, "Expect that event will be confirmed")
+		assert.Equalf(t, []dekanatEvents.LessonEditEvent{lessonEditedEvent}, confirmed, "Expect that event will be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -289,25 +263,10 @@ func TestExecuteImportEditedLesson(t *testing.T) {
 			currentYear: NewMockCurrentYearGetter(t, expectedEvent.Year),
 		}
 
-		var confirmed dekanatEvents.LessonEditEvent
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*50)
 		editedLessonsImporter.AddEvent(lessonEditedEvent)
+		confirmed := executeOnce(editedLessonsImporter.Execute, editedLessonsImporter.GetConfirmed())
 
-		go func() {
-			confirmed = <-editedLessonsImporter.GetConfirmed()
-			cancel()
-		}()
-		go editedLessonsImporter.Execute(ctx)
-		runtime.Gosched()
-
-		select {
-		case confirmed = <-editedLessonsImporter.GetConfirmed():
-		case <-ctx.Done():
-		}
-		cancel()
-		runtime.Gosched()
-
-		assert.Empty(t, confirmed.LessonId, "Expect that event will be confirmed")
+		assert.Empty(t, confirmed, "Expect that event will not be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -338,8 +297,6 @@ func TestImportEditedLesson(t *testing.T) {
 			writer: writerMock,
 		}
 
-		var confirmed dekanatEvents.LessonEditEvent
-
 		receiptHandle := "receiptHandle"
 
 		editedLessonsImporter.AddEvent(dekanatEvents.LessonEditEvent{
@@ -349,19 +306,10 @@ func TestImportEditedLesson(t *testing.T) {
 			},
 		})
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*50)
-
-		go editedLessonsImporter.Execute(ctx)
-		runtime.Gosched()
-
-		select {
-		case confirmed = <-editedLessonsImporter.GetConfirmed():
-		case <-ctx.Done():
-		}
-		cancel()
+		confirmed := executeOnce(editedLessonsImporter.Execute, editedLessonsImporter.GetConfirmed())
 
 		// assert not confirmed
-		assert.Empty(t, confirmed.ReceiptHandle, "Expect that event will not be confirmed")
+		assert.Empty(t, confirmed, "Expect that event will not be confirmed")
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
 

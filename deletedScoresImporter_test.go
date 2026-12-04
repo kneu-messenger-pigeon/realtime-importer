@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"regexp"
-	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -24,8 +23,6 @@ import (
 func TestExecuteImportDeletedScores(t *testing.T) {
 	var out bytes.Buffer
 	var expectedEvent events.ScoreEvent
-
-	defaultPollInterval = time.Millisecond * 100
 
 	var matchContext = mock.MatchedBy(func(ctx context.Context) bool { return true })
 
@@ -125,22 +122,10 @@ func TestExecuteImportDeletedScores(t *testing.T) {
 			currentYear: NewMockCurrentYearGetter(t, expectedEvent.Year),
 		}
 
-		var confirmed dekanatEvents.LessonDeletedEvent
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*300)
-		defer cancel()
 		deletedLessonsImporter.AddEvent(lessonDeletedEvent)
-		go deletedLessonsImporter.Execute(ctx)
-		runtime.Gosched()
+		confirmed := executeOnce(deletedLessonsImporter.Execute, deletedLessonsImporter.GetConfirmed())
 
-		select {
-		case confirmed = <-deletedLessonsImporter.GetConfirmed():
-			time.Sleep(defaultPollInterval)
-			cancel()
-			runtime.Gosched()
-		case <-ctx.Done():
-		}
-
-		assert.Equalf(t, lessonDeletedEvent, confirmed, "Expect that event will be confirmed")
+		assert.Equalf(t, []dekanatEvents.LessonDeletedEvent{lessonDeletedEvent}, confirmed, "Expect that event will be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -213,20 +198,9 @@ func TestExecuteImportDeletedScores(t *testing.T) {
 		}
 
 		deletedLessonsImporter.AddEvent(lessonDeletedEvent)
+		confirmed := executeOnce(deletedLessonsImporter.Execute, deletedLessonsImporter.GetConfirmed())
 
-		var confirmed dekanatEvents.LessonDeletedEvent
-
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*300)
-		go deletedLessonsImporter.Execute(ctx)
-		runtime.Gosched()
-
-		select {
-		case confirmed = <-deletedLessonsImporter.GetConfirmed():
-		case <-ctx.Done():
-		}
-		cancel()
-
-		assert.Empty(t, confirmed.LessonId, "Expect that event will be confirmed")
+		assert.Empty(t, confirmed, "Expect that event will not be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -299,20 +273,9 @@ func TestExecuteImportDeletedScores(t *testing.T) {
 		}
 
 		deletedLessonsImporter.AddEvent(lessonDeletedEvent)
+		confirmed := executeOnce(deletedLessonsImporter.Execute, deletedLessonsImporter.GetConfirmed())
 
-		var confirmed dekanatEvents.LessonDeletedEvent
-
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*300)
-		go deletedLessonsImporter.Execute(ctx)
-		runtime.Gosched()
-
-		select {
-		case confirmed = <-deletedLessonsImporter.GetConfirmed():
-		case <-ctx.Done():
-		}
-		cancel()
-
-		assert.Empty(t, confirmed.LessonId, "Expect that event will not be confirmed")
+		assert.Empty(t, confirmed, "Expect that event will not be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -355,20 +318,9 @@ func TestImportDeletedScoresLesson(t *testing.T) {
 		}
 
 		deletedLessonsImporter.AddEvent(lessonDeletedEvent)
+		confirmed := executeOnce(deletedLessonsImporter.Execute, deletedLessonsImporter.GetConfirmed())
 
-		var confirmed dekanatEvents.LessonDeletedEvent
-
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*300)
-		go deletedLessonsImporter.Execute(ctx)
-		runtime.Gosched()
-
-		select {
-		case confirmed = <-deletedLessonsImporter.GetConfirmed():
-		case <-ctx.Done():
-		}
-		cancel()
-
-		assert.Empty(t, confirmed.LessonId, "Expect that event will not be confirmed")
+		assert.Empty(t, confirmed, "Expect that event will not be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)

@@ -35,15 +35,12 @@ type UpdatedScoresImporter struct {
 	eventQueue      []dekanatEvents.ScoreEditEvent
 	eventQueueMutex sync.Mutex
 	confirmed       chan dekanatEvents.ScoreEditEvent
+	confirmedOnce   sync.Once
 	lastRegDate     time.Time
 	maxLessonId     MaxLessonIdSetterInterface
 }
 
 func (importer *UpdatedScoresImporter) Execute(context context.Context) {
-	if importer.confirmed == nil {
-		importer.confirmed = make(chan dekanatEvents.ScoreEditEvent)
-	}
-
 	var err error
 	nextTick := time.Tick(defaultPollInterval)
 	nextRequiredTick := time.Tick(defaultForcePollInterval)
@@ -84,6 +81,16 @@ func (importer *UpdatedScoresImporter) AddEvent(event dekanatEvents.ScoreEditEve
 }
 
 func (importer *UpdatedScoresImporter) GetConfirmed() <-chan dekanatEvents.ScoreEditEvent {
+	return importer.confirmedChan()
+}
+
+// confirmedChan returns the channel for confirmed events and creates it on first use.
+// Execute runs in its own goroutine, while GetConfirmed and AddEvent are called from other ones,
+// so the channel is created exactly once under sync.Once: every caller gets the same, non-nil channel.
+func (importer *UpdatedScoresImporter) confirmedChan() chan dekanatEvents.ScoreEditEvent {
+	importer.confirmedOnce.Do(func() {
+		importer.confirmed = make(chan dekanatEvents.ScoreEditEvent)
+	})
 	return importer.confirmed
 }
 
@@ -102,7 +109,7 @@ func (importer *UpdatedScoresImporter) determineConfirmedEvents() {
 
 func (importer *UpdatedScoresImporter) putIntoConfirmedIfSatisfy(event *dekanatEvents.ScoreEditEvent) bool {
 	if event.Timestamp <= importer.cache.Get(event.GetLessonId(), event.IsCustomGroup()) {
-		importer.confirmed <- *event
+		importer.confirmedChan() <- *event
 		return true
 	}
 	return false
@@ -110,7 +117,7 @@ func (importer *UpdatedScoresImporter) putIntoConfirmedIfSatisfy(event *dekanatE
 
 func (importer *UpdatedScoresImporter) putIntoConfirmedIfHasNoChanges(event *dekanatEvents.ScoreEditEvent) bool {
 	if !event.HasChanges {
-		importer.confirmed <- *event
+		importer.confirmedChan() <- *event
 		return true
 	}
 

@@ -2,14 +2,35 @@ package main
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"github.com/DATA-DOG/go-sqlmock"
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// unreachableThenSqliteDriver refuses the first `failures` connections and then connects to sqlite,
+// emulating a database that becomes reachable after a while.
+type unreachableThenSqliteDriver struct {
+	failures atomic.Int32
+}
+
+func (d *unreachableThenSqliteDriver) Open(name string) (driver.Conn, error) {
+	if d.failures.Add(-1) >= 0 {
+		return nil, errors.New("connection refused")
+	}
+	return (&sqlite3.SQLiteDriver{}).Open(name)
+}
+
+var unreachableThenSqlite = &unreachableThenSqliteDriver{}
+
+func init() {
+	sql.Register("unreachable-then-sqlite3", unreachableThenSqlite)
+}
 
 func TestOpenDbConnect(t *testing.T) {
 	t.Run("Success connect", func(t *testing.T) {
@@ -27,22 +48,21 @@ func TestOpenDbConnect(t *testing.T) {
 
 	t.Run("First ping error, then success connect", func(t *testing.T) {
 		config := Config{
-			dekanatDbDriverName:          "firebirdsql",
-			primaryDekanatDbDSN:          "USER:PASSOWORD@HOST/DATABASE",
+			dekanatDbDriverName:          "unreachable-then-sqlite3",
+			primaryDekanatDbDSN:          os.TempDir() + "/test-sqlite.db",
 			primaryDekanatPingAttempts:   3,
 			primaryDekanatPingDelay:      time.Nanosecond * 10,
 			primaryDekanatReconnectDelay: time.Nanosecond * 100,
 		}
 
-		go func() {
-			time.Sleep(time.Nanosecond * 2)
-			config.dekanatDbDriverName = "sqlite3"
-			config.primaryDekanatDbDSN = os.TempDir() + "/test-sqlite.db"
-		}()
+		// pings 1-2 fail and are retried after primaryDekanatPingDelay, ping 3 fails and the connection is reopened
+		// after primaryDekanatReconnectDelay, ping 4 succeeds
+		unreachableThenSqlite.failures.Store(3)
 		db, err := openDbConnect(&config)
 
 		assert.NotNil(t, db)
 		assert.NoError(t, err)
+		assert.Equal(t, int32(-1), unreachableThenSqlite.failures.Load(), "Expected 4 connection attempts")
 	})
 
 	t.Run("Error, then success connect", func(t *testing.T) {
