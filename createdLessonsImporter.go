@@ -34,36 +34,36 @@ type CreatedLessonsImporter struct {
 	writer                events.WriterInterface
 	storage               fileStorage.Interface
 	currentYear           CurrentYearWatcherInterface
-	eventQueue            []dekanatEvents.LessonCreateEvent
-	eventQueueMutex       sync.Mutex
+	eventQueue            syncQueue[dekanatEvents.LessonCreateEvent]
 	confirmed             chan dekanatEvents.LessonCreateEvent
+	confirmedOnce         sync.Once
 	lessonMaxId           uint
 	lessonMaxIdChan       chan uint
 	editScoresMaxLessonId MaxLessonIdGetterInterface
 }
 
 func (importer *CreatedLessonsImporter) Execute(context context.Context) {
-	importer.initConfirmed()
-
 	var err error
 	nextTick := time.Tick(defaultPollInterval)
 	nextRequiredTick := time.Tick(defaultForcePollInterval)
 
 	requiredPoll := true
 	for {
-		if requiredPoll || len(importer.eventQueue) != 0 || importer.editScoresMaxLessonId.Get() > importer.getLessonMaxId() {
+		// one snapshot per poll: events added while it runs stay queued for the next poll
+		queue := importer.eventQueue.snapshot()
+		if requiredPoll || len(queue) != 0 || importer.editScoresMaxLessonId.Get() > importer.getLessonMaxId() {
 			requiredPoll = false
 
 			err = importer.pullCreatedLessons()
 			if err != nil {
 				fmt.Fprintf(importer.out, "[%s] Failed to fetch created lessons: %s \n", t(), err)
 			}
-			importer.determineConfirmedEvents()
+			importer.determineConfirmedEvents(queue)
 		}
 
 		select {
 		case <-context.Done():
-			close(importer.confirmed)
+			close(importer.confirmedChan())
 			return
 
 		case <-nextRequiredTick:
@@ -75,9 +75,7 @@ func (importer *CreatedLessonsImporter) Execute(context context.Context) {
 
 func (importer *CreatedLessonsImporter) AddEvent(event dekanatEvents.LessonCreateEvent) {
 	if !importer.putIntoConfirmedIfSatisfy(&event) {
-		importer.eventQueueMutex.Lock()
-		importer.eventQueue = append(importer.eventQueue, event)
-		importer.eventQueueMutex.Unlock()
+		importer.eventQueue.add(event)
 
 		fmt.Fprintf(
 			importer.out, "[%s] receive %T - discipline: %d; added to processing queue \n",
@@ -87,25 +85,27 @@ func (importer *CreatedLessonsImporter) AddEvent(event dekanatEvents.LessonCreat
 }
 
 func (importer *CreatedLessonsImporter) GetConfirmed() <-chan dekanatEvents.LessonCreateEvent {
-	importer.initConfirmed()
+	return importer.confirmedChan()
+}
+
+// confirmedChan returns the channel for confirmed events and creates it on first use.
+// Execute runs in its own goroutine, while GetConfirmed and AddEvent are called from other ones,
+// so the channel is created exactly once under sync.Once: every caller gets the same, non-nil channel.
+func (importer *CreatedLessonsImporter) confirmedChan() chan dekanatEvents.LessonCreateEvent {
+	importer.confirmedOnce.Do(func() {
+		importer.confirmed = make(chan dekanatEvents.LessonCreateEvent)
+	})
 	return importer.confirmed
 }
 
-func (importer *CreatedLessonsImporter) initConfirmed() {
-	if importer.confirmed == nil {
-		importer.confirmed = make(chan dekanatEvents.LessonCreateEvent)
-	}
-}
-
-func (importer *CreatedLessonsImporter) determineConfirmedEvents() {
-	length := len(importer.eventQueue)
-	for i := 0; i < length; i++ {
-		importer.putIntoConfirmedIfSatisfy(&importer.eventQueue[i])
+// determineConfirmedEvents confirms the satisfied events of the polled snapshot and removes the snapshot
+// from the queue. Events added after the snapshot was taken stay queued for the next poll.
+func (importer *CreatedLessonsImporter) determineConfirmedEvents(queue []dekanatEvents.LessonCreateEvent) {
+	for i := range queue {
+		importer.putIntoConfirmedIfSatisfy(&queue[i])
 	}
 
-	importer.eventQueueMutex.Lock()
-	importer.eventQueue = importer.eventQueue[length:len(importer.eventQueue)]
-	importer.eventQueueMutex.Unlock()
+	importer.eventQueue.removeHead(len(queue))
 }
 
 func (importer *CreatedLessonsImporter) putIntoConfirmedIfSatisfy(event *dekanatEvents.LessonCreateEvent) bool {
@@ -114,7 +114,7 @@ func (importer *CreatedLessonsImporter) putIntoConfirmedIfSatisfy(event *dekanat
 			importer.out, "[%s] %T confirmed, discipline: %d \n",
 			t(), event, event.GetDisciplineId(),
 		)
-		importer.confirmed <- *event
+		importer.confirmedChan() <- *event
 		return true
 	}
 	return false

@@ -6,9 +6,7 @@ import (
 	dekanatEvents "github.com/kneu-messenger-pigeon/dekanat-events"
 	"io"
 	"os/signal"
-	"runtime"
 	"syscall"
-	"time"
 )
 
 type EventLoop struct {
@@ -32,10 +30,6 @@ func (eventLoop *EventLoop) execute() {
 	go eventLoop.editedLessonsImporter.Execute(ctx)
 	go eventLoop.updatedScoresImporter.Execute(ctx)
 	go eventLoop.deletedScoresImporter.Execute(ctx)
-
-	// wait while all importers will be ready, confirmed chan initialized
-	runtime.Gosched()
-	time.Sleep(time.Millisecond * 500)
 
 	go eventLoop.dispatchConfirmedEvent(ctx)
 	eventLoop.dispatchIncomingEvent(ctx)

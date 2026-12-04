@@ -13,7 +13,6 @@ import (
 	"realtime-importer/mocks"
 	"strings"
 	"testing"
-	"time"
 )
 
 var sqsQueueUrl = "test-sqs-url"
@@ -106,7 +105,8 @@ func TestEventFetcher_Fetch(t *testing.T) {
 			countCache:  NewCountCache(1),
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		// Fetch returns on the error, the context is not needed to stop it
+		ctx, cancel := context.WithCancel(context.Background())
 		actualEvent := fetcher.Fetch(ctx)
 		cancel()
 
@@ -118,8 +118,8 @@ func TestEventFetcher_Fetch(t *testing.T) {
 
 func fetchMessage(t *testing.T, messageJSON *string, expectDelete bool) interface{} {
 	var out bytes.Buffer
-	var ctx context.Context
-	var cancel context.CancelFunc
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	sqsClientMock := mocks.NewSqsApiClientInterface(t)
 	deleterMock := mocks.NewEventDeleterInterface(t)
@@ -142,11 +142,12 @@ func fetchMessage(t *testing.T, messageJSON *string, expectDelete bool) interfac
 		mock.IsType(&sqs.ReceiveMessageInput{}),
 	).Return(sqsMessageOutput, nil).Once()
 
+	// Fetch returns the first valid event, otherwise it keeps receiving until the context is cancelled
 	sqsClientMock.On(
 		"ReceiveMessage",
 		mock.MatchedBy(func(ctx context.Context) bool { return true }),
 		mock.IsType(&sqs.ReceiveMessageInput{}),
-	).Return(&sqs.ReceiveMessageOutput{}, nil)
+	).Return(&sqs.ReceiveMessageOutput{}, nil).Run(func(mock.Arguments) { cancel() })
 
 	if expectDelete {
 		deleterMock.On("Delete", sqsMessageOutput.Messages[0].ReceiptHandle).Once().Return(nil)
@@ -160,9 +161,7 @@ func fetchMessage(t *testing.T, messageJSON *string, expectDelete bool) interfac
 		countCache:  NewCountCache(1),
 	}
 
-	ctx, cancel = context.WithTimeout(context.Background(), time.Millisecond)
 	actualEvent := fetcher.Fetch(ctx)
-	cancel()
 
 	sqsClientMock.AssertExpectations(t)
 	deleterMock.AssertExpectations(t)

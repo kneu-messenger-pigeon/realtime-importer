@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/mock"
 	"realtime-importer/mocks"
 	"testing"
-	"time"
 )
 
 func TestEventDeleter(t *testing.T) {
@@ -62,7 +61,7 @@ func TestEventDeleter(t *testing.T) {
 			sqsClientMock.On("DeleteMessage", matchContext, expectedInput).Once().
 				Return(&sqs.DeleteMessageOutput{}, nil)
 
-			callDelete(deleter, event)
+			callDelete(&deleter, event)
 			sqsClientMock.AssertExpectations(t)
 		})
 	}
@@ -75,7 +74,7 @@ func TestEventDeleter(t *testing.T) {
 			client:      sqsClientMock,
 		}
 
-		callDelete(deleter, out)
+		callDelete(&deleter, out)
 
 		sqsClientMock.AssertExpectations(t)
 		sqsClientMock.AssertNotCalled(t, "DeleteMessage")
@@ -94,7 +93,7 @@ func TestEventDeleter(t *testing.T) {
 
 		sqsClientMock.On("DeleteMessage", matchContext, expectedInput).Once().
 			Return(&sqs.DeleteMessageOutput{}, expectedError)
-		callDelete(deleter, toDeleteEvents[0])
+		callDelete(&deleter, toDeleteEvents[0])
 
 		sqsClientMock.AssertExpectations(t)
 		assert.Contains(t, out.String(), expectedError.Error())
@@ -102,13 +101,19 @@ func TestEventDeleter(t *testing.T) {
 
 }
 
-func callDelete(deleter EventDeleter, event interface{}) {
-	var ctx context.Context
-	var cancel context.CancelFunc
-	ctx, cancel = context.WithCancel(context.Background())
-	go deleter.Execute(ctx)
-	time.Sleep(time.Millisecond)
+func callDelete(deleter *EventDeleter, event interface{}) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		deleter.Execute(ctx)
+	}()
+
+	// the queue is unbuffered: Delete returns once Execute has received the receipt handle
 	deleter.Delete(event)
-	time.Sleep(time.Millisecond)
+
+	// Execute finishes deleting the received message before it checks the context again,
+	// so once it has returned, the SQS call and the output are complete
 	cancel()
+	<-done
 }

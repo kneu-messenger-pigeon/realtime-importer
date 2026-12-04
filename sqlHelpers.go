@@ -96,14 +96,12 @@ func openDbConnect(config *Config) (primaryDekanatDb *sql.DB, err error) {
 }
 
 func createConnectionPool(config *Config) (pool [ConnectionPoolSize]*sql.DB, err error) {
-	var nextErr error
+	// every goroutine writes only its own slot, so no shared variable is written concurrently
+	var errs [ConnectionPoolSize]error
 	var wg sync.WaitGroup
 
 	openConnection := func(index int) {
-		pool[index], nextErr = openDbConnect(config)
-		if err == nil && nextErr != nil {
-			err = nextErr
-		}
+		pool[index], errs[index] = openDbConnect(config)
 		wg.Done()
 	}
 	wg.Add(ConnectionPoolSize)
@@ -112,6 +110,11 @@ func createConnectionPool(config *Config) (pool [ConnectionPoolSize]*sql.DB, err
 	}
 	wg.Wait()
 
+	for _, err = range errs {
+		if err != nil {
+			break
+		}
+	}
 	return
 }
 

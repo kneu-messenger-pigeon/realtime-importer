@@ -48,19 +48,15 @@ func TestEventLoopExecute(t *testing.T) {
 
 		fetcher.On("Fetch", matchContext).Return(func(ctx context.Context) interface{} {
 			// wait for call all  `GetConfirmed`and then send POSIX-signal to stop eventloop
-			expectedConfirmedCallCount := 4
-			for expectedConfirmedCallCount > 0 {
-				select {
-				case <-confirmedCalled:
-					expectedConfirmedCallCount--
-				case <-time.After(time.Millisecond * 200):
-					expectedConfirmedCallCount = 0
-				}
+			for i := 0; i < 4; i++ {
+				<-confirmedCalled
 			}
 
 			_ = syscall.Kill(syscall.Getpid(), syscall.SIGINT)
+			// return when the signal has been handled, so the event loop stops after this call
+			<-ctx.Done()
 			return nil
-		})
+		}).Once()
 
 		editedLessonsImporter.On("Execute", matchContext).Once().Return()
 		createdLessonsImporter.On("Execute", matchContext).Once().Return()
@@ -81,7 +77,7 @@ func TestEventLoopExecute(t *testing.T) {
 			currentYearWatcher:     currentYearWatcher,
 		}
 
-		timeout := time.After(time.Second)
+		timeout := time.After(testWaitTimeout)
 		done := make(chan bool)
 		go func() {
 			eventLoop.execute()
@@ -108,7 +104,8 @@ func TestEventDispatchIncomingEvent(t *testing.T) {
 	t.Run("EventLoop dispatchIncomingEvent", func(t *testing.T) {
 		out := &bytes.Buffer{}
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*100)
+		// the last Fetch cancels the context
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
 		editedLessonsImporter := mocks.NewEditedLessonsImporterInterface(t)
@@ -215,7 +212,7 @@ func TestEventLoopDispatchConfirmedEvent(t *testing.T) {
 			deletedScoresImporter:  deletedScoresImporter,
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*200)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
 		go func() {
@@ -224,11 +221,11 @@ func TestEventLoopDispatchConfirmedEvent(t *testing.T) {
 			lessonDeletedEventConfirmed <- lessonDeletedEvent
 			scoreEditEventConfirmed <- scoreEditEvent
 
+			// all events are received: dispatchConfirmedEvent deletes the last one before it checks the context again
 			cancel()
 		}()
-		time.Sleep(time.Nanosecond * 10)
 
-		timeout := time.After(5 * time.Second)
+		timeout := time.After(testWaitTimeout)
 		done := make(chan bool)
 		go func() {
 			// testing with timeout

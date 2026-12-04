@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
-	"time"
 )
 
 func TestRunApp(t *testing.T) {
@@ -25,17 +24,40 @@ func TestRunApp(t *testing.T) {
 		_ = os.Setenv("AWS_SQS_QUEUE_URL", expectedConfig.sqsQueueUrl)
 		_ = os.Setenv("STORAGE_DIR", expectedConfig.storageDir)
 		_ = os.Setenv("PRIMARY_DEKANAT_PING_ATTEMPTS", "0")
-		_ = os.Setenv("AWS_SECRET_ACCESS_KEY", "")
-		_ = os.Setenv("AWS_ACCESS_KEY_ID", "")
 		_ = os.Setenv("AWS_SQS_QUEUE_URL", "")
 
+		// The event loop fetches SQS messages until it is stopped. Keep that away from real AWS and from
+		// the developer's ~/.aws (profiles, credential_process): static dummy credentials and an endpoint
+		// nothing listens on, so every receive fails locally.
+		awsConfigDir := t.TempDir()
+		t.Setenv("AWS_CONFIG_FILE", awsConfigDir+"/config")
+		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", awsConfigDir+"/credentials")
+		t.Setenv("AWS_PROFILE", "")
+		t.Setenv("AWS_DEFAULT_PROFILE", "")
+		t.Setenv("AWS_ACCESS_KEY_ID", "test")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+		t.Setenv("AWS_SESSION_TOKEN", "")
+		t.Setenv("AWS_REGION", "eu-central-1")
+		t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1")
+
+		// the importers write to out from their own goroutines, which keep running until they notice the cancellation
+		var out syncBuffer
+		appDone := make(chan struct{})
 		go func() {
-			time.Sleep(time.Millisecond * 100)
-			_ = syscall.Kill(syscall.Getpid(), syscall.SIGINT)
+			// runApp handles SIGINT once the event loop has started, and the event loop starts the importers after that,
+			// so wait for the first polls of the importers (this also guarantees the output asserted below)
+			out.waitFor("Check new scores changes after", 1, appDone)
+			out.waitFor("Check new lessons created after the lesson", 1, appDone)
+
+			select {
+			case <-appDone: // runApp has already returned, nothing would handle the signal
+			default:
+				_ = syscall.Kill(syscall.Getpid(), syscall.SIGINT)
+			}
 		}()
 
-		var out bytes.Buffer
 		err := runApp(&out)
+		close(appDone)
 		assert.NoError(t, err, "Expected for TooManyError, got %s", err)
 
 		outputString := out.String()

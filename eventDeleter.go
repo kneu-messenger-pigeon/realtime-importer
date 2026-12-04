@@ -6,6 +6,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	dekanatEvents "github.com/kneu-messenger-pigeon/dekanat-events"
 	"io"
+	"sync"
 )
 
 type EventDeleterInterface interface {
@@ -18,19 +19,20 @@ type EventDeleter struct {
 	client      SqsApiClientInterface
 	sqsQueueUrl *string
 	queue       chan *string
+	queueOnce   sync.Once
 }
 
 func (deleter *EventDeleter) Execute(ctx context.Context) {
-	deleter.queue = make(chan *string)
+	queue := deleter.getQueue()
 	var receiptHandle *string
 
 	for {
 		select {
 		case <-ctx.Done():
-			close(deleter.queue)
+			close(queue)
 			return
 
-		case receiptHandle = <-deleter.queue:
+		case receiptHandle = <-queue:
 			fmt.Fprintf(deleter.out, "[%s] Deleting message with receipt: %s... \n", t(), (*receiptHandle)[0:10])
 			dMInput := &sqs.DeleteMessageInput{
 				QueueUrl:      deleter.sqsQueueUrl,
@@ -68,6 +70,16 @@ func (deleter *EventDeleter) Delete(event any) {
 	}
 
 	if receiptHandle != nil {
-		deleter.queue <- receiptHandle
+		deleter.getQueue() <- receiptHandle
 	}
+}
+
+// getQueue returns the queue of receipt handles to delete and creates it on first use.
+// Execute runs in its own goroutine, while Delete is called from other ones,
+// so the queue is created exactly once under sync.Once: every caller gets the same, non-nil channel.
+func (deleter *EventDeleter) getQueue() chan *string {
+	deleter.queueOnce.Do(func() {
+		deleter.queue = make(chan *string)
+	})
+	return deleter.queue
 }

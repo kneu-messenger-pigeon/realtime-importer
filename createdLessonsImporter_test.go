@@ -18,7 +18,6 @@ import (
 	"math/rand"
 	"realtime-importer/mocks"
 	"regexp"
-	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -31,13 +30,10 @@ var LessonsSelectExpectedColumns = []string{
 }
 
 func TestExecuteImportCreatedLesson(t *testing.T) {
-	var out bytes.Buffer
+	var out syncBuffer
 
 	var matchContext = mock.MatchedBy(func(ctx context.Context) bool { return true })
 	disciplineId := 215
-
-	defaultPollInterval = time.Millisecond * 100
-	defaultForcePollInterval = time.Millisecond * 150
 
 	expectLessonEventMessage := func(expected events.LessonEvent) func(kafka.Message) bool {
 		var actualEvent events.LessonEvent
@@ -60,6 +56,7 @@ func TestExecuteImportCreatedLesson(t *testing.T) {
 	}
 
 	t.Run("New valid lesson", func(t *testing.T) {
+		out.Reset()
 		lastLessonId := 10
 
 		expectedEvent := events.LessonEvent{
@@ -115,8 +112,9 @@ func TestExecuteImportCreatedLesson(t *testing.T) {
 			mock.MatchedBy(expectLessonEventMessage(expectedEvent)),
 		).Return(nil)
 
+		maxLessonIdChecked := make(chan struct{}, 1)
 		editScoresMaxLessonId := mocks.NewMaxLessonIdGetterInterface(t)
-		editScoresMaxLessonId.On("Get").Return(uint(0))
+		editScoresMaxLessonId.On("Get").Return(uint(0)).Run(notify(maxLessonIdChecked))
 
 		createdLessonsImporter := &CreatedLessonsImporter{
 			out:                   &out,
@@ -129,20 +127,18 @@ func TestExecuteImportCreatedLesson(t *testing.T) {
 		}
 
 		createdLessonsImporter.AddEvent(lessonCreatedEvent)
-		var confirmed dekanatEvents.LessonCreateEvent
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*500)
-		go createdLessonsImporter.Execute(ctx)
-		runtime.Gosched()
+		confirmed := runExecute(createdLessonsImporter.Execute, createdLessonsImporter.GetConfirmed(), func() {
+			// the first poll confirms the event; keep running until a regular tick has checked
+			// the max lesson id of edited scores and the forced poll after defaultForcePollInterval happened
+			waitForSignal(t, maxLessonIdChecked, "Expect check of the max lesson id of edited scores")
+			assert.True(
+				t, out.waitFor("Check new lessons created after the lesson", 2, nil),
+				"Expect forced poll after defaultForcePollInterval",
+			)
+		})
 
-		select {
-		case confirmed = <-createdLessonsImporter.GetConfirmed():
-			time.Sleep(defaultForcePollInterval)
-		case <-ctx.Done():
-		}
-		cancel()
-
-		assert.Equalf(t, lessonCreatedEvent, confirmed, "Expect that event will be confirmed")
+		assert.Equalf(t, []dekanatEvents.LessonCreateEvent{lessonCreatedEvent}, confirmed, "Expect that event will be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -190,8 +186,9 @@ func TestExecuteImportCreatedLesson(t *testing.T) {
 		writerMock.On("WriteMessages", matchContext, mock.MatchedBy(expectLessonEventMessage(expectedEvent))).
 			Return(nil)
 
+		maxLessonIdChecked := make(chan struct{}, 1)
 		editScoresMaxLessonId := mocks.NewMaxLessonIdGetterInterface(t)
-		editScoresMaxLessonId.On("Get").Return(expectedEvent.Id)
+		editScoresMaxLessonId.On("Get").Return(expectedEvent.Id).Run(notify(maxLessonIdChecked))
 
 		createdLessonsImporter := &CreatedLessonsImporter{
 			out:                   &out,
@@ -203,11 +200,12 @@ func TestExecuteImportCreatedLesson(t *testing.T) {
 			editScoresMaxLessonId: editScoresMaxLessonId,
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*500)
-		defer cancel()
+		confirmed := runExecute(createdLessonsImporter.Execute, createdLessonsImporter.GetConfirmed(), func() {
+			// the first poll imports the lesson; keep running until a regular tick has checked the max lesson id of edited scores
+			waitForSignal(t, maxLessonIdChecked, "Expect check of the max lesson id of edited scores")
+		})
 
-		go createdLessonsImporter.Execute(ctx)
-		<-ctx.Done()
+		assert.Empty(t, confirmed, "Expect no confirmed events")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -276,8 +274,9 @@ func TestExecuteImportCreatedLesson(t *testing.T) {
 		writerMock.On("WriteMessages", matchContext, mock.MatchedBy(expectLessonEventMessage(expectedEvent))).
 			Return(nil)
 
+		maxLessonIdChecked := make(chan struct{}, 1)
 		editScoresMaxLessonId := mocks.NewMaxLessonIdGetterInterface(t)
-		editScoresMaxLessonId.On("Get").Return(uint(0))
+		editScoresMaxLessonId.On("Get").Return(uint(0)).Run(notify(maxLessonIdChecked))
 
 		createdLessonsImporter := &CreatedLessonsImporter{
 			out:                   &out,
@@ -289,22 +288,14 @@ func TestExecuteImportCreatedLesson(t *testing.T) {
 			editScoresMaxLessonId: editScoresMaxLessonId,
 		}
 
-		var confirmed dekanatEvents.LessonCreateEvent
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*500)
-
 		createdLessonsImporter.AddEvent(lessonCreatedEvent)
-		go createdLessonsImporter.Execute(ctx)
-		runtime.Gosched()
 
-		select {
-		case confirmed = <-createdLessonsImporter.GetConfirmed():
-			time.Sleep(defaultForcePollInterval)
-		case <-ctx.Done():
-		}
-		cancel()
-		runtime.Gosched()
+		confirmed := runExecute(createdLessonsImporter.Execute, createdLessonsImporter.GetConfirmed(), func() {
+			// the first poll confirms the event; keep running until a regular tick has checked the max lesson id of edited scores
+			waitForSignal(t, maxLessonIdChecked, "Expect check of the max lesson id of edited scores")
+		})
 
-		assert.Equalf(t, lessonCreatedEvent, confirmed, "Expect that event will be confirmed")
+		assert.Equalf(t, []dekanatEvents.LessonCreateEvent{lessonCreatedEvent}, confirmed, "Expect that event will be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -379,20 +370,10 @@ func TestExecuteImportCreatedLesson(t *testing.T) {
 			writer:      writerMock,
 		}
 
-		var confirmed dekanatEvents.LessonCreateEvent
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*50)
 		createdLessonsImporter.AddEvent(lessonCreatedEvent)
+		confirmed := executeOnce(createdLessonsImporter.Execute, createdLessonsImporter.GetConfirmed())
 
-		go createdLessonsImporter.Execute(ctx)
-		runtime.Gosched()
-
-		select {
-		case confirmed = <-createdLessonsImporter.GetConfirmed():
-		case <-ctx.Done():
-		}
-		cancel()
-
-		assert.Equalf(t, dekanatEvents.LessonCreateEvent{}, confirmed, "Expect that event will be confirmed")
+		assert.Empty(t, confirmed, "Expect that event will not be confirmed")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -423,29 +404,17 @@ func TestImportCreatedLesson(t *testing.T) {
 		writerMock := eventsMocks.NewWriterInterface(t)
 
 		createdLessonsImporter := &CreatedLessonsImporter{
-			out:     &out,
-			db:      db,
-			cache:   NewTimeCache(1),
-			storage: fileStorageMock,
-			writer:  writerMock,
+			out:                   &out,
+			db:                    db,
+			cache:                 NewTimeCache(1),
+			storage:               fileStorageMock,
+			writer:                writerMock,
+			editScoresMaxLessonId: &MaxLessonId{},
 		}
 
-		var confirmed dekanatEvents.LessonCreateEvent
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*50)
+		confirmed := executeOnce(createdLessonsImporter.Execute, createdLessonsImporter.GetConfirmed())
 
-		go createdLessonsImporter.Execute(ctx)
-		runtime.Gosched()
-
-		select {
-		case confirmed = <-createdLessonsImporter.GetConfirmed():
-			time.Sleep(defaultPollInterval)
-		case <-ctx.Done():
-		}
-
-		cancel()
-		runtime.Gosched()
-
-		assert.Equalf(t, dekanatEvents.LessonCreateEvent{}, confirmed, "Expect that event will be confirmed")
+		assert.Empty(t, confirmed, "Expect no confirmed events")
 
 		err := dbMock.ExpectationsWereMet()
 		assert.NoErrorf(t, err, "there were unfulfilled expectations: %s", err)
@@ -516,14 +485,15 @@ func TestSetMaxLessonId(t *testing.T) {
 		lessonMaxIdChan := createdLessonsImporter.waitForNewLessonMaxId()
 
 		var actualLessonMaxId uint
+		received := make(chan struct{})
 		go func() {
+			defer close(received)
 			actualLessonMaxId = <-lessonMaxIdChan
 		}()
 
 		err := createdLessonsImporter.setLessonMaxId(expectedLessonMaxId)
 		close(lessonMaxIdChan)
-		runtime.Gosched()
-		time.Sleep(time.Millisecond * 100)
+		<-received
 
 		assert.NoError(t, err)
 		assert.Equal(t, expectedLessonMaxId, actualLessonMaxId)

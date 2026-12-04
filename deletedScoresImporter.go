@@ -24,30 +24,28 @@ type DeletedScoresImporterInterface interface {
 }
 
 type DeletedScoresImporter struct {
-	out             io.Writer
-	db              *sql.DB
-	cache           *fastcache.Cache
-	writer          events.WriterInterface
-	currentYear     CurrentYearGetterInterface
-	eventQueue      []dekanatEvents.LessonDeletedEvent
-	eventQueueMutex sync.Mutex
-	confirmed       chan dekanatEvents.LessonDeletedEvent
+	out           io.Writer
+	db            *sql.DB
+	cache         *fastcache.Cache
+	writer        events.WriterInterface
+	currentYear   CurrentYearGetterInterface
+	eventQueue    syncQueue[dekanatEvents.LessonDeletedEvent]
+	confirmed     chan dekanatEvents.LessonDeletedEvent
+	confirmedOnce sync.Once
 }
 
 func (importer *DeletedScoresImporter) Execute(context context.Context) {
-	if importer.confirmed == nil {
-		importer.confirmed = make(chan dekanatEvents.LessonDeletedEvent)
-	}
-
 	var err error
 	nextTick := time.Tick(defaultPollInterval)
 	for {
-		if len(importer.eventQueue) != 0 {
-			err = importer.pullDeletedScores()
+		// one snapshot per poll: events added while it runs stay queued for the next poll
+		queue := importer.eventQueue.snapshot()
+		if len(queue) != 0 {
+			err = importer.pullDeletedScores(queue)
 			if err != nil {
 				fmt.Fprintf(importer.out, "[%s] Failed to fetch deleted scores: %s \n", t(), err)
 			}
-			importer.determineConfirmedEvents()
+			importer.determineConfirmedEvents(queue)
 		}
 
 		select {
@@ -61,25 +59,32 @@ func (importer *DeletedScoresImporter) Execute(context context.Context) {
 
 func (importer *DeletedScoresImporter) AddEvent(event dekanatEvents.LessonDeletedEvent) {
 	if !importer.putIntoConfirmedIfSatisfy(&event) {
-		importer.eventQueueMutex.Lock()
-		importer.eventQueue = append(importer.eventQueue, event)
-		importer.eventQueueMutex.Unlock()
+		importer.eventQueue.add(event)
 	}
 }
 
 func (importer *DeletedScoresImporter) GetConfirmed() <-chan dekanatEvents.LessonDeletedEvent {
+	return importer.confirmedChan()
+}
+
+// confirmedChan returns the channel for confirmed events and creates it on first use.
+// Execute runs in its own goroutine, while GetConfirmed and AddEvent are called from other ones,
+// so the channel is created exactly once under sync.Once: every caller gets the same, non-nil channel.
+func (importer *DeletedScoresImporter) confirmedChan() chan dekanatEvents.LessonDeletedEvent {
+	importer.confirmedOnce.Do(func() {
+		importer.confirmed = make(chan dekanatEvents.LessonDeletedEvent)
+	})
 	return importer.confirmed
 }
 
-func (importer *DeletedScoresImporter) determineConfirmedEvents() {
-	length := len(importer.eventQueue)
-	for i := 0; i < length; i++ {
-		importer.putIntoConfirmedIfSatisfy(&importer.eventQueue[i])
+// determineConfirmedEvents confirms the satisfied events of the polled snapshot and removes the snapshot
+// from the queue. Events added after the snapshot was taken stay queued for the next poll.
+func (importer *DeletedScoresImporter) determineConfirmedEvents(queue []dekanatEvents.LessonDeletedEvent) {
+	for i := range queue {
+		importer.putIntoConfirmedIfSatisfy(&queue[i])
 	}
 
-	importer.eventQueueMutex.Lock()
-	importer.eventQueue = importer.eventQueue[length:len(importer.eventQueue)]
-	importer.eventQueueMutex.Unlock()
+	importer.eventQueue.removeHead(len(queue))
 }
 
 func (importer *DeletedScoresImporter) putIntoConfirmedIfSatisfy(event *dekanatEvents.LessonDeletedEvent) bool {
@@ -89,7 +94,7 @@ func (importer *DeletedScoresImporter) putIntoConfirmedIfSatisfy(event *dekanatE
 	)
 
 	if exist && isDeletedFlag[0] == 1 {
-		importer.confirmed <- *event
+		importer.confirmedChan() <- *event
 		fmt.Fprintf(
 			importer.out, "[%s] %T confirmed: %d \n",
 			t(), event, event.GetLessonId(),
@@ -99,11 +104,11 @@ func (importer *DeletedScoresImporter) putIntoConfirmedIfSatisfy(event *dekanatE
 	return false
 }
 
-func (importer *DeletedScoresImporter) pullDeletedScores() error {
-	regularGroupLessonIds := make([]any, 0, len(importer.eventQueue))
-	customGroupLessonIds := make([]any, 0, len(importer.eventQueue)/4)
+func (importer *DeletedScoresImporter) pullDeletedScores(queue []dekanatEvents.LessonDeletedEvent) error {
+	regularGroupLessonIds := make([]any, 0, len(queue))
+	customGroupLessonIds := make([]any, 0, len(queue)/4)
 
-	for _, event := range importer.eventQueue {
+	for _, event := range queue {
 		if event.IsCustomGroup() {
 			customGroupLessonIds = append(customGroupLessonIds, event.GetLessonId())
 		} else {
