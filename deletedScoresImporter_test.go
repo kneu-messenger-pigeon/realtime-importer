@@ -127,6 +127,7 @@ func TestExecuteImportDeletedScores(t *testing.T) {
 
 		var confirmed dekanatEvents.LessonDeletedEvent
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*300)
+		defer cancel()
 		deletedLessonsImporter.AddEvent(lessonDeletedEvent)
 		go deletedLessonsImporter.Execute(ctx)
 		runtime.Gosched()
